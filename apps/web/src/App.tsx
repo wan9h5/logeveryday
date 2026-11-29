@@ -1,30 +1,31 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { EditorContent, useEditor, type JSONContent } from '@tiptap/react'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
-import StarterKit from '@tiptap/starter-kit'
-import Underline from '@tiptap/extension-underline'
-import Color from '@tiptap/extension-color'
-import Highlight from '@tiptap/extension-highlight'
-import TextStyle from '@tiptap/extension-text-style'
-import Link from '@tiptap/extension-link'
 import Placeholder from '@tiptap/extension-placeholder'
-import { ArrowDownToLine, CalendarDays, Check, ChevronDown, Inbox, LayoutGrid, Plus, Settings, Type, Upload, X } from 'lucide-react'
+import { ArrowDownToLine, BookOpen, CalendarDays, Check, ChevronDown, Inbox, LayoutGrid, Plus, Settings, Type, Upload, X } from 'lucide-react'
 import type { ApiDocument } from './api'
+import { BookView } from './BookView'
 import { DocumentColumns } from './DocumentColumns'
 import { JournalDialog } from './JournalDialog'
 import { JournalBackup } from './JournalBackup'
 import { InsightsView, WeeklySummary } from './InsightsView'
 import { CalendarView, type CalendarAnchor } from './CalendarView'
 import { FloatingTextToolbar } from './FloatingTextToolbar'
-import { ColumnTheme, JournalFontSize, columnThemeStyle } from './editorStyle'
-import { ParagraphTime, journalTimeNextLine } from './ParagraphTime'
+import { columnThemeStyle } from './editorStyle'
+import { journalTimeNextLine } from './ParagraphTime'
 import { ClearMarksOnEnter } from './ClearMarksOnEnter'
 import { DailyJournal, DailyJournalForm, closeDailySlot, collectMealSuggestions, deleteDailyEntry, openDailyForm, saveDailyEntry, showDailyPrompt, updateDailyEntry, type DailyRecordTarget, type DailyEntry, type MealSuggestions } from './DailyJournal'
-import { HeadingPrefix, editableJournal, headingText, headingTextPosition } from './HeadingPrefix'
+import { editableJournal, headingText, headingTextPosition } from './HeadingPrefix'
+import { journalDocumentExtensions } from './journalExtensions'
 import { useJournalDocuments, type SaveState } from './useJournalDocuments'
 
 type View = 'inbox' | 'calendar' | 'insights'
+type JournalRoute = '/content' | '/book'
+
+function currentRoute(): JournalRoute {
+  return window.location.pathname.replace(/\/$/, '') === '/book' ? '/book' : '/content'
+}
 
 const journalEditorProps = {
   scrollThreshold: { top: 0, right: 0, bottom: 72, left: 0 },
@@ -105,10 +106,8 @@ function JournalEditor({ doc, documents, getDraft, saveState, onEdit, onSave, en
   const editor = useEditor({
     editorProps: journalEditorProps,
     extensions: [
-      StarterKit, Underline, TextStyle, Color, JournalFontSize, ColumnTheme, ParagraphTime, HeadingPrefix, ClearMarksOnEnter,
+      ...journalDocumentExtensions, ClearMarksOnEnter,
       DailyJournal.configure({ onEdit: setDailyEdit, onDelete: setDailyDelete }),
-      Highlight.configure({ multicolor: true }),
-      Link.configure({ openOnClick: false }),
       Placeholder.configure({ placeholder: '从今天发生的第一件事开始记录…' }),
     ],
     content: editorContent,
@@ -398,6 +397,7 @@ function JournalEditor({ doc, documents, getDraft, saveState, onEdit, onSave, en
 
 function App() {
   const journal = useJournalDocuments()
+  const [route, setRoute] = useState(currentRoute)
   const [activeId, setActiveId] = useState<string | null>(null)
   const [entryAnchor, setEntryAnchor] = useState<CalendarAnchor | null>(null)
   const [calendarSelection, setCalendarSelection] = useState<string | null>(null)
@@ -405,6 +405,28 @@ function App() {
   const [backupBusy, setBackupBusy] = useState(false)
   const [view, setView] = useState<View>('inbox')
   const active = journal.documents.find((doc) => doc.id === activeId) ?? journal.documents[0]
+
+  useEffect(() => {
+    if (window.location.pathname === '/') {
+      window.history.replaceState(null, '', '/content' + window.location.search + window.location.hash)
+    }
+    const syncRoute = () => setRoute(currentRoute())
+    window.addEventListener('popstate', syncRoute)
+    return () => window.removeEventListener('popstate', syncRoute)
+  }, [])
+
+  const navigate = (event: MouseEvent<HTMLAnchorElement>, next: JournalRoute) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    event.preventDefault()
+    if (route === next) return
+    if (next === '/book' && active) journal.save(active.id)
+    if (next === '/content') {
+      setView('inbox')
+      setEntryAnchor(null)
+    }
+    window.history.pushState(null, '', next)
+    setRoute(next)
+  }
 
   const openDocument = (id: string, anchor?: CalendarAnchor) => {
     if (view === 'inbox' && active && active.id !== id) journal.save(active.id)
@@ -429,6 +451,20 @@ function App() {
     setActiveId((current) => current === id ? null : current)
   }
 
+  if (route === '/book') {
+    return (
+      <BookView
+        documents={journal.documents}
+        active={active}
+        draft={active ? journal.getDraft(active.id) : undefined}
+        loadState={journal.loadState}
+        onSelect={setActiveId}
+        onRetry={journal.retryLoad}
+        onEdit={(event) => navigate(event, '/content')}
+      />
+    )
+  }
+
   return (
     <div className="app-shell">
       <div className="workspace">
@@ -448,6 +484,9 @@ function App() {
               <button className={`nav-item ${view === 'insights' ? 'active' : ''}`} onClick={() => openView('insights')}>
                 <LayoutGrid size={17} />统计中心
               </button>
+              <a className="nav-item book-nav-link" href="/book" onClick={(event) => navigate(event, '/book')}>
+                <BookOpen size={17} aria-hidden="true" />翻阅日记
+              </a>
             </div>
             <DocumentColumns
               documents={journal.documents}
